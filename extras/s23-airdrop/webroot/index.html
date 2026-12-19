@@ -43,7 +43,8 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:6px 0 0}
 <pre id="tl">...</pre></div>
 <div class="card"><b>Transfer logs</b>
 <label><input type="checkbox" id="tlog"><span>Record every transfer to a file</span></label>
-<p class="mut">While a Quick Share session is open, saves the Mosey/Quick Share log, the AirDrop kernel lines and the speed counters every second to one file per session in /data/adb/s23_airdrop/translogs (deleted at every reboot; newest 10 kept, at most 20 MB and 30 min each). Changes nothing on the phone. Applies right away.</p>
+<label><input type="checkbox" id="tcap"><span>Capture 20 s of radio (needs the option above)</span></label>
+<p class="mut">While a Quick Share session is open, saves the Mosey/Quick Share log, the AirDrop kernel lines and the speed counters every second to one file per session in /data/adb/s23_airdrop/translogs (deleted at every reboot; newest 10 kept, at most 20 MB and 30 min each). Changes nothing on the phone. Applies right away.<br>Capture: when a transfer starts, also saves 20 s of what mon0 hears (frame headers only, at most 30 MB) as a .pcap next to the log, for analysis on a computer.</p>
 <button id="tshow">Show latest</button>
 <div id="tfiles"></div>
 <pre id="tlist">...</pre></div>
@@ -97,6 +98,7 @@ $("save").onclick = async () => {
     `case "$TX_RATE" in 24|27|788|808) echo "TX_RATE=$TX_RATE" >> ${D}/config;; esac;` +
     `case "$AMSDU_MAX" in 1|2|4|8|16) echo "AMSDU_MAX=$AMSDU_MAX" >> ${D}/config;; esac;` +
     `[ "$TRANSFER_LOG" = 1 ] && echo "TRANSFER_LOG=1" >> ${D}/config;` +
+    `[ "$CAPTURE_RADIO" = 1 ] && echo "CAPTURE_RADIO=1" >> ${D}/config;` +
     (i ? `rm -f ${D}/inbound.attempt;` : ``) + `echo ok`);
   $("msg").textContent = r.out.trim() === "ok" ? "Saved. Takes effect after reboot (+ DFRoot)." : "Save failed: " + r.err;
   load();
@@ -165,9 +167,10 @@ const TD = D + "/translogs"; let showing = false;
 const LOGNAME = /^[0-9]{8}-[0-9]{6}\.log$/;   // the only names translog.sh writes; nothing else reaches the shell
 async function loadTlog() {
   const r = await sh(`grep -q '^TRANSFER_LOG=1' ${D}/config 2>/dev/null && echo on || echo off;` +
+    `grep -q '^CAPTURE_RADIO=1' ${D}/config 2>/dev/null && echo cap-on || echo cap-off;` +
     `[ -f ${TD}/.running ] && kill -0 $(cat ${TD}/.running) 2>/dev/null && echo "recording now";` +
-    `ls -1t ${TD}/*.log 2>/dev/null | head -n 10 | while read f; do echo "$(basename $f)  $(( $(wc -c < $f) / 1024 )) KB"; done`, 10000);
-  const l = r.out.trim().split("\n"); $("tlog").checked = l.shift() === "on";
+    `ls -1t ${TD}/*.log 2>/dev/null | head -n 10 | while read f; do p=\${f%.log}.pcap; echo "$(basename $f)  $(( $(wc -c < $f) / 1024 )) KB$([ -f $p ] && echo " + radio $(( $(wc -c < $p) / 1024 )) KB")"; done`, 10000);
+  const l = r.out.trim().split("\n"); $("tlog").checked = l.shift() === "on"; $("tcap").checked = l.shift() === "cap-on";
   const box = $("tfiles"); box.textContent = "";
   let rec = "";
   l.filter(Boolean).forEach(x => {
@@ -182,6 +185,11 @@ async function loadTlog() {
 $("tlog").onchange = async () => {
   const v = $("tlog").checked ? 1 : 0;   // only 0/1 reach the shell
   await sh(`mkdir -p ${D}; if grep -q "^TRANSFER_LOG=" ${D}/config 2>/dev/null; then sed -i "s/^TRANSFER_LOG=.*/TRANSFER_LOG=${v}/" ${D}/config; else echo "TRANSFER_LOG=${v}" >> ${D}/config; fi`);
+  loadTlog();
+};
+$("tcap").onchange = async () => {
+  const v = $("tcap").checked ? 1 : 0;   // only 0/1 reach the shell
+  await sh(`mkdir -p ${D}; if grep -q "^CAPTURE_RADIO=" ${D}/config 2>/dev/null; then sed -i "s/^CAPTURE_RADIO=.*/CAPTURE_RADIO=${v}/" ${D}/config; else echo "CAPTURE_RADIO=${v}" >> ${D}/config; fi`);
   loadTlog();
 };
 $("tshow").onclick = async () => {

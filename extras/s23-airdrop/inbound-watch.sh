@@ -30,6 +30,19 @@ sp_flush() {
 # buffers and holds most large free blocks on this phone, so /proc/buddyinfo (which includes it) overstates
 bigfree() { awk '/zone +Normal, type +(Unmovable|Movable|Reclaimable) / {n++; for (k=11; k<=NF; k++) s+=$k} END {if (n) print s+0}' /proc/pagetypeinfo 2>/dev/null; }
 state() { [ "$last" = "$1" ] || { last=$1; log "$1"; }; }
+# mon0 must listen where Mosey transmits and tells the iPhone it is (wonder0's channel). Mosey picks it from
+# the country and Play services config, so read it from mosey_daemon's own line of this session
+# ("Switching channel to ChN", last 2 minutes of log) instead of a fixed MON_FREQ; MON_FREQ is the fallback.
+monfreq() {
+  c=$(logcat -d -T "$(date -d @$(( $(date +%s) - 120 )) '+%m-%d %H:%M:%S.000')" -s mosey_daemon 2>/dev/null |
+    grep -o 'Switching channel to Ch[0-9]*' | tail -n 1 | grep -o '[0-9]*$')
+  case "$c" in
+    [1-9]|1[0-3]) echo $((2407 + c * 5)) ;;                       # 2.4 GHz
+    3[2-9]|[4-9][0-9]|1[0-7][0-9]) echo $((5000 + c * 5)) ;;      # 5 GHz (32-179)
+    *) echo $MON_FREQ ;;
+  esac
+}
+mon_f=; mon_age=0
 while true; do
   # Play Store silently updates Mosey into /data/app; that build (seen: 1.0.980159239) stalls every AWDL
   # upload. The module's copy in /system_ext is the known-good one, so drop the update as soon as it lands.
@@ -68,7 +81,19 @@ while true; do
   fi
   # mon0 for every Mosey session (send to iPhones needs it too); the driver keeps the STA up
   # (qca6490 param mon_keep_sta=1), so the router link survives.
-  [ $has_wt = 0 ] && heal=0   # retries are per session
+  [ $has_wt = 0 ] && { heal=0; mon_age=0; }   # retries are per session
+  # Mosey may log its channel just after wondertap0 appears: re-read it 3 s and 10 s after mon0 came up and,
+  # if it differs, drop mon0 and rebuild it right away on Mosey's channel (the tested path, no live retune)
+  if [ $has_wt = 1 ] && [ $has_mon = 1 ] && [ -n "$mon_f" ]; then
+    mon_age=$((mon_age + 1))
+    if [ $mon_age = 3 ] || [ $mon_age = 10 ]; then
+      nf=$(monfreq)
+      if [ "$nf" != "$mon_f" ]; then
+        log "Mosey is on $nf, mon0 on $mon_f: rebuilding mon0"
+        ip link set mon0 down; $T del mon0; has_mon=0; mon_age=0
+      fi
+    fi
+  fi
   if [ $has_wt = 1 ] && [ $has_mon = 0 ]; then
     phy=$(cat /sys/class/net/wlan0/phy80211/index 2>/dev/null)
     if [ -z "$phy" ]; then state "wondertap0 up but wlan0 phy missing"
@@ -85,10 +110,10 @@ while true; do
           log "mon0 came up dead (driver allocation failed); compacted memory, retry $heal/3"
         else state "mon0 dead after 3 retries: memory too fragmented, reboot"; fi   # left in place: no retry loop
       else
-        heal=0
-        echo "$MON_FREQ 0" > /sys/class/net/mon0/monitor_mode_channel || log "set channel $MON_FREQ failed"
+        heal=0; mon_f=$(monfreq); mon_age=0
+        echo "$mon_f 0" > /sys/class/net/mon0/monitor_mode_channel || log "set channel $mon_f failed"
         echo mon0 > /sys/module/wonder/parameters/rxbridge || log "bridge attach failed"
-        state "session: mon0 up on $MON_FREQ, bridged"
+        state "session: mon0 up on $mon_f ($([ "$mon_f" = "$MON_FREQ" ] && echo "MON_FREQ or Mosey's channel" || echo "Mosey's channel")), bridged"
       fi
     fi
   elif [ $has_wt = 0 ] && [ $has_mon = 1 ]; then

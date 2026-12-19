@@ -14,7 +14,13 @@ One KernelSU module, two toggles. Replaces `mosey_airdrop` (outbound) and `s23_a
 3. Open the module's WebUI to change toggles, then reboot.
 
 No WebUI? Edit `/data/adb/s23_airdrop/config` as root (`OUTBOUND=1`, `INBOUND=0|1`, `MON_FREQ=5745`),
-and `rm -f /data/adb/s23_airdrop/inbound.attempt` when turning inbound on. The module's Action button
+and `rm -f /data/adb/s23_airdrop/inbound.attempt` when turning inbound on. mon0 follows the channel Mosey
+logs at the start of each session ("Switching channel to ChN"); `MON_FREQ` is used only when that line is missing.
+
+Radio captures from the WebUI ("Capture 20 s of radio", saved as `.pcap` next to the transfer log in
+`/data/adb/s23_airdrop/translogs/`) can be read with `python3 -I tools/pcapstat.py <file>.pcap` on a computer
+or in Termux: retry share, duplicates, slot pattern, the iPhone's receiver address and ACKs. The tool is not
+part of the module zip. The module's Action button
 runs the troubleshooter (`doctor.sh fix`).
 
 ## Troubleshooting
