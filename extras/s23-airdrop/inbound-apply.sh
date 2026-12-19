@@ -48,6 +48,12 @@ fi
 [ -d /sys/module/wonder ] || insmod $MODDIR/ko/wonder.ko || fail "insmod wonder failed"
 rm -f $S/inbound.attempt; touch $S/inbound.ok
 log "ok: patched driver and wonder loaded"
+# Send speed chosen in the WebUI (TX_RATE, AMSDU_MAX in config). Runtime driver parameters only, reset at
+# reboot and re-applied here; only whitelisted values reach /sys.
+TX_RATE=; AMSDU_MAX=; . $CFG 2>/dev/null
+P=/sys/module/qca6490/parameters
+case "$TX_RATE" in 24|27|788|808) echo $TX_RATE > $P/passthru_rawtx_ucast_rate && log "send rate code $TX_RATE" ;; esac
+case "$AMSDU_MAX" in 1|2|4|8|16) echo $AMSDU_MAX > $P/passthru_amsdu_max && log "amsdu_max $AMSDU_MAX" ;; esac
 # Samsung ships proactive compaction off (0); the patched driver needs 64 KB contiguous blocks for new
 # interfaces (hotspot, Wi-Fi on, mon0), so let the kernel keep some free. Runtime only; reset at reboot.
 [ -w /proc/sys/vm/compaction_proactiveness ] && echo 20 > /proc/sys/vm/compaction_proactiveness

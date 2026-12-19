@@ -40,7 +40,7 @@ rm -f $D/inbound.attempt
 
 set_perm_recursive "$MODPATH" 0 0 0755 0644
 set_perm_recursive "$MODPATH/mosey" 0 0 0755 0644
-for f in post-fs-data.sh service.sh uninstall.sh action.sh inbound-apply.sh inbound-watch.sh nl80211tool moseyrun; do
+for f in post-fs-data.sh service.sh uninstall.sh action.sh inbound-apply.sh inbound-watch.sh translog.sh nl80211tool moseyrun; do
   set_perm "$MODPATH/$f" 0 0 0755
 done
 ui_print "- Reboot to activate. Outbound: Quick Share > Share with Apple devices."

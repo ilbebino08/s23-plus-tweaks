@@ -22,6 +22,31 @@ pre{white-space:pre-wrap;word-break:break-word;font-size:12px;margin:6px 0 0}
 <button id="save">Save</button>
 <p class="mut" id="msg">Takes effect after reboot (+ DFRoot).</p>
 </div>
+<div class="card"><b>Send speed (experimental)</b>
+<p class="mut">Patched Wi-Fi driver settings for sending to Apple devices. They apply right away, no reboot, and are re-applied at every boot. Needs Receive on (it loads the patched driver).</p>
+<label><span style="min-width:110px">Rate</span><select id="rate">
+<option value="24">OFDM 24 Mbit/s (default)</option>
+<option value="27">OFDM 54 Mbit/s</option>
+<option value="788">VHT MCS4</option>
+<option value="808">VHT MCS8, 2 streams</option>
+</select></label>
+<label><span style="min-width:110px">Frames per send</span><select id="amsdu">
+<option value="1">1 (off, default)</option>
+<option value="2">2</option>
+<option value="4">4</option>
+<option value="8">8</option>
+<option value="16">16</option>
+</select></label>
+<button id="spd">Apply</button>
+<pre id="sr"></pre>
+<p class="mut" style="margin-top:12px"><b>Transfers</b> (newest first; measured on mosey0 while this page is open or not; updates every 3 s)</p>
+<pre id="tl">...</pre></div>
+<div class="card"><b>Transfer logs</b>
+<label><input type="checkbox" id="tlog"><span>Record every transfer to a file</span></label>
+<p class="mut">While a Quick Share session is open, saves the Mosey/Quick Share log, the AirDrop kernel lines and the speed counters every second to one file per session in /data/adb/s23_airdrop/translogs (deleted at every reboot; newest 10 kept, at most 20 MB and 30 min each). Changes nothing on the phone. Applies right away.</p>
+<button id="tshow">Show latest</button>
+<div id="tfiles"></div>
+<pre id="tlist">...</pre></div>
 <div class="card"><b>Troubleshoot</b>
 <p class="mut">Not finding a device, or sends failing? Open Quick Share first (so a session is running), then tap Check &amp; fix. It repairs what it can without a reboot.</p>
 <button id="doc">Check &amp; fix</button> <button id="gms">Restart Play services</button>
@@ -69,11 +94,36 @@ $("save").onclick = async () => {
   const r = await sh(
     `mkdir -p ${D}; . ${D}/config 2>/dev/null; case "$MON_FREQ" in ''|*[!0-9]*) MON_FREQ=5745;; esac;` +
     `printf 'OUTBOUND=${o}\\nINBOUND=${i}\\nMON_FREQ=%s\\n' "$MON_FREQ" > ${D}/config;` +
+    `case "$TX_RATE" in 24|27|788|808) echo "TX_RATE=$TX_RATE" >> ${D}/config;; esac;` +
+    `case "$AMSDU_MAX" in 1|2|4|8|16) echo "AMSDU_MAX=$AMSDU_MAX" >> ${D}/config;; esac;` +
+    `[ "$TRANSFER_LOG" = 1 ] && echo "TRANSFER_LOG=1" >> ${D}/config;` +
     (i ? `rm -f ${D}/inbound.attempt;` : ``) + `echo ok`);
   $("msg").textContent = r.out.trim() === "ok" ? "Saved. Takes effect after reboot (+ DFRoot)." : "Save failed: " + r.err;
   load();
 };
-const btns = ["doc", "gms", "wifi"];
+const RATES = ["24", "27", "788", "808"], AMSDUS = ["1", "2", "4", "8", "16"];
+const PP = "/sys/module/qca6490/parameters";
+async function loadSpeed() {
+  const r = await sh(`. ${D}/config 2>/dev/null; echo "$TX_RATE $AMSDU_MAX";` +
+    `if [ -f ${PP}/passthru_amsdu_max ]; then echo "live: rate code $(cat ${PP}/passthru_rawtx_ucast_rate), frames per send $(cat ${PP}/passthru_amsdu_max), merged sends so far $(cat ${PP}/passthru_amsdu_aggregates)";` +
+    `else echo "patched driver not loaded: turn Receive on and reboot"; fi`);
+  const l = r.out.split("\n"); const c = (l.shift() || "").split(" ");
+  $("rate").value = RATES.includes(c[0]) ? c[0] : "24";
+  $("amsdu").value = AMSDUS.includes(c[1]) ? c[1] : "1";
+  $("sr").textContent = l.join("\n").trim() || r.err;
+}
+$("spd").onclick = async () => {
+  const rt = $("rate").value, am = $("amsdu").value;
+  if (!RATES.includes(rt) || !AMSDUS.includes(am)) return;   // only whitelisted literals reach the shell
+  $("sr").textContent = "Applying...";
+  const r = await sh(`set_kv() { if grep -q "^$1=" ${D}/config 2>/dev/null; then sed -i "s/^$1=.*/$1=$2/" ${D}/config; else echo "$1=$2" >> ${D}/config; fi; };` +
+    `mkdir -p ${D}; set_kv TX_RATE ${rt}; set_kv AMSDU_MAX ${am};` +
+    `if [ -f ${PP}/passthru_amsdu_max ]; then echo ${rt} > ${PP}/passthru_rawtx_ucast_rate && echo ${am} > ${PP}/passthru_amsdu_max && echo applied; else echo saved; fi`);
+  const o = r.out.trim();
+  await loadSpeed();
+  $("sr").textContent = (o === "applied" ? "Applied and saved.\n" : o === "saved" ? "Saved; applies once the patched driver is loaded.\n" : "Failed: " + r.err + "\n") + $("sr").textContent;
+};
+const btns = ["doc", "gms", "wifi", "spd"];
 function busy(b) { btns.forEach(id => $(id).disabled = b); }
 async function doctor(arg) {
   if ($("doc").disabled) return;
@@ -98,4 +148,48 @@ $("wifi").onclick = async () => {
 $("doc").onclick = () => doctor("fix");
 $("gms").onclick = () => doctor("gms");
 load();
+loadSpeed();
+let tlBusy = false;
+async function loadTransfers() {
+  if (tlBusy || document.hidden) return;
+  tlBusy = true;
+  try {
+    const r = await sh(`tail -n 30 ${D}/speed.log 2>/dev/null`, 10000);
+    const l = r.out.trim().split("\n").filter(Boolean).reverse();
+    $("tl").textContent = l.length ? l.join("\n") : (r.err || "No transfers measured yet (needs Receive on and a reboot after this update).");
+  } finally { tlBusy = false; }
+}
+loadTransfers();
+setInterval(loadTransfers, 3000);
+const TD = D + "/translogs"; let showing = false;
+const LOGNAME = /^[0-9]{8}-[0-9]{6}\.log$/;   // the only names translog.sh writes; nothing else reaches the shell
+async function loadTlog() {
+  const r = await sh(`grep -q '^TRANSFER_LOG=1' ${D}/config 2>/dev/null && echo on || echo off;` +
+    `[ -f ${TD}/.running ] && kill -0 $(cat ${TD}/.running) 2>/dev/null && echo "recording now";` +
+    `ls -1t ${TD}/*.log 2>/dev/null | head -n 10 | while read f; do echo "$(basename $f)  $(( $(wc -c < $f) / 1024 )) KB"; done`, 10000);
+  const l = r.out.trim().split("\n"); $("tlog").checked = l.shift() === "on";
+  const box = $("tfiles"); box.textContent = "";
+  let rec = "";
+  l.filter(Boolean).forEach(x => {
+    if (x === "recording now") { rec = x; return; }
+    const name = x.split(" ")[0];
+    if (!LOGNAME.test(name)) return;
+    const t = document.createElement("div"); t.textContent = x; t.style.fontSize = "13px";
+    box.append(t);
+  });
+  $("tlist").textContent = rec || (box.childElementCount ? "" : (r.err || "No logs yet."));
+}
+$("tlog").onchange = async () => {
+  const v = $("tlog").checked ? 1 : 0;   // only 0/1 reach the shell
+  await sh(`mkdir -p ${D}; if grep -q "^TRANSFER_LOG=" ${D}/config 2>/dev/null; then sed -i "s/^TRANSFER_LOG=.*/TRANSFER_LOG=${v}/" ${D}/config; else echo "TRANSFER_LOG=${v}" >> ${D}/config; fi`);
+  loadTlog();
+};
+$("tshow").onclick = async () => {
+  if (showing) { showing = false; $("tshow").textContent = "Show latest"; loadTlog(); return; }
+  showing = true; $("tshow").textContent = "Back to list";
+  const r = await sh(`f=$(ls -1t ${TD}/*.log 2>/dev/null | head -n 1); [ -n "$f" ] && { echo "$f"; head -n 12 "$f"; echo ...; tail -n 40 "$f"; } || echo "No logs yet."`, 10000);
+  $("tlist").textContent = r.out || r.err;
+};
+loadTlog();
+setInterval(() => { if (!document.hidden && !showing) loadTlog(); }, 10000);
 </script></body></html>

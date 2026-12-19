@@ -9,6 +9,23 @@ MON_FREQ=5745; [ -f $S/config ] && . $S/config
 SVC=com.google.android.mosey/.ExternalSharingService
 PERMS="BLUETOOTH_SCAN BLUETOOTH_ADVERTISE NEARBY_WIFI_DEVICES ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION ACCESS_BACKGROUND_LOCATION ACCESS_MEDIA_LOCATION ACCESS_LOCAL_NETWORK READ_MEDIA_VISUAL_USER_SELECTED"
 i=0; last=; heal=0; lastc=0; lastd=-600; dint=600; frag=0
+# Per-transfer speed for the WebUI: Mosey's data goes over mosey0, so its byte counters are sampled every
+# tick (Android's sh has 32-bit arithmetic: keep every product below 2^31). A transfer is a run of samples above 20 KB/s, ended by 3 s below it or by mosey0 going away; one
+# line per transfer of 100 KB or more goes to speed.log (last 30 kept).
+# transfer logs (translog.sh) last one boot: the folder is emptied at the first watcher start after a
+# reboot (boot_id changes at every boot, so restarting the watcher alone keeps them)
+TD=$S/translogs; bid=$(cat /proc/sys/kernel/random/boot_id)
+[ "$(cat $TD/.boot 2>/dev/null)" = "$bid" ] || { rm -rf $TD; mkdir -p $TD; echo "$bid" > $TD/.boot; log "transfer logs of the last boot deleted"; }
+SPL=$S/speed.log; SPD=/sys/module/qca6490/parameters; NS=/sys/class/net/mosey0/statistics
+sp_t=; sp_b=0; sp_tb=0; sp_cs=0; sp_pk=0; sp_idle=0
+sp_flush() {
+  if [ $sp_b -ge 102400 ] && [ $sp_cs -gt 0 ]; then
+    dir=sent; [ $sp_tb -lt $((sp_b / 2)) ] && dir=received
+    echo "$(date '+%d/%m %H:%M:%S') $dir $((sp_b / 1024)) KB in $((sp_cs / 100)).$((sp_cs % 100 / 10)) s: avg $((sp_b / 1024 * 100 / sp_cs)) KB/s, peak $((sp_pk / 1024)) KB/s (rate $(cat $SPD/passthru_rawtx_ucast_rate 2>/dev/null), frames $(cat $SPD/passthru_amsdu_max 2>/dev/null))" >> $SPL
+    tail -n 30 $SPL > $SPL.t && mv -f $SPL.t $SPL
+  fi
+  sp_b=0; sp_tb=0; sp_cs=0; sp_pk=0; sp_idle=0
+}
 # free blocks of 64 KB or larger (buddy order >= 4) that the driver can use: CMA is reserved for camera/display
 # buffers and holds most large free blocks on this phone, so /proc/buddyinfo (which includes it) overstates
 bigfree() { awk '/zone +Normal, type +(Unmovable|Movable|Reclaimable) / {n++; for (k=11; k<=NF; k++) s+=$k} END {if (n) print s+0}' /proc/pagetypeinfo 2>/dev/null; }
@@ -23,6 +40,32 @@ while true; do
   fi
   has_wt=0; ip link show wondertap0 >/dev/null 2>&1 && has_wt=1
   has_mon=0; ip link show mon0 >/dev/null 2>&1 && has_mon=1
+  # transfer recorder (TRANSFER_LOG=1, toggled in the WebUI): one file per session in $S/translogs,
+  # translog.sh stops by itself when the session ends or the option is turned off
+  if [ $has_wt = 1 ] && grep -q '^TRANSFER_LOG=1' $S/config 2>/dev/null; then
+    tp=$(cat $S/translogs/.running 2>/dev/null)
+    if [ -z "$tp" ] || ! kill -0 "$tp" 2>/dev/null; then
+      setsid sh $MODDIR/translog.sh </dev/null >/dev/null 2>&1 &
+      log "transfer log: recording this session"
+    fi
+  fi
+  read up _ < /proc/uptime; now=${up%.*}${up#*.}   # centiseconds
+  if [ -r $NS/tx_bytes ]; then
+    tx=$(cat $NS/tx_bytes); rx=$(cat $NS/rx_bytes)
+    if [ -n "$sp_t" ]; then
+      dt=$((now - sp_t)); dtx=$((tx - sp_tx)); d=$((dtx + rx - sp_rx)); bps=0
+      [ $dt -gt 0 ] && bps=$((d / dt * 100))
+      if [ $bps -ge 20480 ]; then
+        sp_b=$((sp_b + d)); sp_tb=$((sp_tb + dtx)); sp_cs=$((sp_cs + dt)); sp_idle=0
+        [ $bps -gt $sp_pk ] && sp_pk=$bps
+      else
+        sp_idle=$((sp_idle + dt)); [ $sp_idle -ge 300 ] && [ $sp_b -gt 0 ] && sp_flush
+      fi
+    fi
+    sp_t=$now; sp_tx=$tx; sp_rx=$rx
+  elif [ -n "$sp_t" ]; then
+    sp_flush; sp_t=
+  fi
   # mon0 for every Mosey session (send to iPhones needs it too); the driver keeps the STA up
   # (qca6490 param mon_keep_sta=1), so the router link survives.
   [ $has_wt = 0 ] && heal=0   # retries are per session
