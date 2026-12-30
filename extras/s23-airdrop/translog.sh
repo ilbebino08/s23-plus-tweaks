@@ -22,7 +22,8 @@ netinfo() {
   for i in wlan0 wonder0 wondertap0 mosey0 mon0; do
     [ -e /sys/class/net/$i ] && echo "  $i mac $(rd /sys/class/net/$i/address) type $(rd /sys/class/net/$i/type)"
   done
-  echo "  mon0 channel (freq width): $(rd /sys/class/net/mon0/monitor_mode_channel)"
+  # the driver's monitor_mode_channel file can't be read back; inbound-watch.sh records what it wrote
+  echo "  mon0 frequency: $(rd $S/mon0.freq) MHz"
   echo "  Mosey channel: Ch$(moseych)"
   echo "  wifi: $(cmd wifi status 2>/dev/null | grep -oE 'Wifi is [a-z ]+' | head -n 1), $(cmd wifi status 2>/dev/null | grep -oE 'Frequency: [0-9]+MHz' | head -n 1)"
 }

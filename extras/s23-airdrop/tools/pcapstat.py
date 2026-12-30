@@ -306,9 +306,10 @@ def main():
     if tcp:
         # a TCP retransmission is the same TCP segment in a new 802.11 frame (another sequence number);
         # 802.11 retries of one frame keep its sequence number and are counted above
-        seen, retx, nbytes = {}, 0, 0
+        seen, retx, nbytes, acks = {}, 0, 0, set()
         for wseq, (sp, dp, seq, plen) in tcp:
             if plen <= 0:
+                acks.add(wseq)                         # pure TCP ACK (the iPhone acknowledging our send)
                 continue
             k = (sp, dp, seq)
             if k not in seen:
@@ -317,8 +318,8 @@ def main():
             elif wseq not in seen[k]:
                 seen[k].add(wseq)
                 retx += 1
-        print("   TCP from the iPhone: %d segments with data, %d retransmitted (TCP level), %.0f KB/s of new data" % (
-            len(seen), retx, nbytes / 1024.0 / dur))
+        print("   TCP from the iPhone: %d segments with data, %d retransmitted (TCP level), %.0f KB/s of new data;"
+              " %d pure TCP ACKs (it is acknowledging a send from the Samsung)" % (len(seen), retx, nbytes / 1024.0 / dur, len(acks)))
 
     print("\n== reading")
     print("   retry share %s, %s of frames in the 2 busiest of 16 slots, %d ACK + %d Block Ack to the iPhone." % (

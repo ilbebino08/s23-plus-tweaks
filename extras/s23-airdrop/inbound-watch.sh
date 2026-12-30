@@ -111,13 +111,13 @@ while true; do
         else state "mon0 dead after 3 retries: memory too fragmented, reboot"; fi   # left in place: no retry loop
       else
         heal=0; mon_f=$(monfreq); mon_age=0
-        echo "$mon_f 0" > /sys/class/net/mon0/monitor_mode_channel || log "set channel $mon_f failed"
+        echo "$mon_f 0" > /sys/class/net/mon0/monitor_mode_channel && echo "$mon_f" > $S/mon0.freq || log "set channel $mon_f failed"
         echo mon0 > /sys/module/wonder/parameters/rxbridge || log "bridge attach failed"
         state "session: mon0 up on $mon_f ($([ "$mon_f" = "$MON_FREQ" ] && echo "MON_FREQ or Mosey's channel" || echo "Mosey's channel")), bridged"
       fi
     fi
   elif [ $has_wt = 0 ] && [ $has_mon = 1 ]; then
-    ip link set mon0 down; $T del mon0; heal=0
+    ip link set mon0 down; $T del mon0; heal=0; rm -f $S/mon0.freq
     state "session ended: mon0 removed"
   fi
   i=$((i+1))
