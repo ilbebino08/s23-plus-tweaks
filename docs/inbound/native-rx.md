@@ -38,10 +38,25 @@ retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % an
 5. `dp_rx_deliver_raw_passthru()` (radiotap + `osif_rx` -> wonder) exists and is used by the null-queue path. On
    a radiotap error it returns without freeing the buffer; the new caller must free it.
 
-6. (Phone, 2026-12-30) `wonder_sta_add` never appears in the kernel log, so mac80211 does not ask for a peer: step (a)
-   must learn the iPhone's address from unicast data frames on mon0.
+6. **The iPhone's peer already exists** (phone, step 0: `peer map id=20/22 mac=f6:f1:3b:5a:22:8c vdev=1` in both sessions).
+   On an NDI-type vdev the driver has one path that creates a peer for a foreign address:
+   `wlan_hdd_wondertap_set_station_info(NEW)` -> LIM -> `wma_add_sta_ndi_mode()`, so its type is `WMI_PEER_TYPE_NAN_DATA`
+   (object-manager type `WLAN_PEER_NDP`). The other `wma_create_peer()` callers serve the self peer, STA, AP and TDLS. wonder calls
+   that op from mac80211 (`wonder_sta_add`, logged, never seen) and from the vendor command `SET_STATION_INFO` (0xA), which
+   logs only with `pr_debug`. By elimination the vendor command creates it, sent by the only user of that command family, Mosey.
+   Direct proof, during a session: wonder's debugfs `station_query`. The earlier conclusion "mac80211 does not ask for a peer,
+   so there is none" was wrong. No second creation from mon0 is needed.
 7. `dp_rx_err_handle_passthru_msdu_buf()` (REO error ring) delivers frames of a passthru peer too, so it needs the same
    switch.
+
+8. **The firmware is never told that this vdev is RAW.** The global default sent at init is Ethernet
+   (`tgt_cfg->rx_decap_mode = 0x2`, `wma_main.c`) and nothing sends `WMI_VDEV_PARAM_RX_DECAP_TYPE` for the wondertap vdev; only the host's own
+   `vdev->rx_decap_type` is RAW. Frames through the peer would probably arrive as Ethernet, without the 802.11/AWDL
+   header wonder needs.
+9. The peer stays in state CONN: neither the host nor the firmware authorizes it (`WMI_PEER_AUTHORIZE`). OPAirDrop records both
+   after the peer map. The firmware may drop data from an unauthorized peer.
+10. The 2026-11-24 conclusion "the firmware drops frames because there is no peer" is open again: the peer may have existed
+    then too. Points 8 and 9 are the other candidates.
 
 ## Phase 2 design
 
@@ -65,21 +80,45 @@ peer create and filter counters come with steps (a) and (b); the filter already 
 
 Build check against the shipped driver: 8 functions changed (all in the DP receive and peer-map code), 5 new, same imports, exports and
 CRCs, two new parameters; clang-16 strict function-pointer check clean on the 4 changed files. Build-id
-`33ad351b4fc05d7410b5ce624ee8b65320c6a30d`. Phone test: **pending**. Pass: Wi-Fi and AirDrop as before, `map` and `unmap` grow by
-at least 1 per session, `nrx-blackbox.log` has one line per second.
+`33ad351b4fc05d7410b5ce624ee8b65320c6a30d`. 
 
-Also to watch (phone, 2026-12-30): during the stall mosey0 sent nothing for 40 s while a few KB came in. The black box records
-the raw TX counters to tell a stuck send queue from a sender that got nothing to answer.
+The stall at 62 % (Phase 1 driver): it began at uptime ~1950 and the iPhone's peer was mapped again at 1971 and 2014, so the AWDL peer was
+probably lost and found again; a stuck send queue is less likely. The black box now records both (`map`/`unmap`, raw TX counters).
 
-**Step (a): peer only.** `passthru_nrx_peer=1`. Set RAW decap in the firmware, then create the peer from
-the source address of a unicast data frame seen on mon0 (mac80211 never calls `sta_add`). Ignore UPDATE on
-an NDI vdev (report success). Wait for the peer map. Filter off. Pass: add/map/delete counters equal over several
-sessions, Wi-Fi stays up, AirDrop works as before.
+Phone test (2026-12-30): **passed**. No reset, two complete sessions in the black box, `map=4 unmap=4`, all receive paths 0, raw TX
+`failed=0 dropped=0`. Receive 1.85 MB in about 213 s (86 % retries, 0 ACK, 0 Block Ack), send 2748 KB at 300 KB/s.
 
-**Step (b): filter with a peer.** `passthru_nrx_filter=1`: the driver itself arms the filter only after a peer
-map, and clears it before the last peer is deleted, on a channel change and at stop. It replaces the old
-`passthru_rx_filter`, which stays 0. First `deliver=0` for a few seconds (counts only; the transfer will stall), with a capture.
-Pass: ACKs to the iPhone > 0, frames counted in the LI path, no reset.
+**Step (a): peer only.** Done by Mosey and Samsung's code (point 6), and shown by step 0: created and removed in both sessions.
+What is left goes into the step (b) build: log every station command (action, address, capability mask) and peer type;
+report success for UPDATE on an NDI vdev (point 2).
+
+**Step (b): filter with a peer (proposal, not written yet).** Three switches, all default 0:
+* `passthru_nrx_decap=1`: at the next session start, send `WMI_VDEV_PARAM_RX_DECAP_TYPE` = RAW for the wondertap vdev after
+  the vdev create and before any peer is created.
+* `passthru_nrx_filter=N` (seconds, at most 10): arm the RX MAC filter now, for N seconds. A timer **in the driver** clears it, so it ends
+  even if the shell that started it dies. Refused without a mapped foreign peer. Also cleared before the last
+  peer is deleted, on a channel change and at stop. The old `passthru_rx_filter` stays 0.
+* `passthru_nrx_auth=1`: authorize the peer in the firmware after the map. Not used in the first run.
+
+New counters: retry bit and duplicate sequence numbers among received RAW frames, filter arm/reply/clear, station commands. Each action is
+logged before it is done. After a reset the watcher also saves `/sys/fs/pstore` (console of the dead boot).
+
+Test, one boot, `passthru_nrx_deliver=0`:
+1. a receive with `decap=1` and no filter: must work as today;
+2. a second receive; when it is moving, `echo 5 > passthru_nrx_filter`. The ACKed frames are thrown away, so the transfer pauses for
+   the 5 s and TCP must recover.
+
+| Result | Meaning | Next |
+|---|---|---|
+| `last_reply=1`, `main` grows, `last=` starts with `88` | filter, peer and RAW decap work | step (c) |
+| `main` grows, `last=` starts with an address | decap not applied | move the parameter |
+| `last_reply=1`, all paths 0 | firmware keeps the frames | same test with `auth=1` |
+| `last_reply=0` | filter rejected | stop and look for the reason |
+| reset | hypothesis 3 was wrong or incomplete | black box + pstore |
+
+Measuring ACKs: mon0 may not show ACKs our own chip sends, and with the filter on most frames to our address left mon0
+(2026-11-24). So "ACKs > 0 in the capture" can't fail the test alone; the retry share the driver counts during the window (86 % before) is the main
+evidence, a capture from another device the best one.
 
 **Step (c): delivery.** `passthru_nrx_deliver=1`. mon0 stays for management frames and discovery. wonder drops duplicates
 between the two paths (same sequence cache as the MAC-retry filter). Check A-MSDU and fragmented buffers. Pass: a
