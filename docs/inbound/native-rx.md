@@ -23,11 +23,12 @@ retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % an
 
 1. **Samsung's peer path already works towards an NDI vdev.** wonder `sta_add` -> `set_station_info(NEW)` -> SME ->
    LIM -> `wma_add_sta`; the interface type is NDI (7), so it takes `wma_add_sta_ndi_mode()`, which creates a
-   `WMI_PEER_TYPE_NAN_DATA` peer: the type OPAirDrop uses. Limit: 7 peers. Whether `sta_add` is called on this
-   phone is unknown; wonder logs `[wonder][mac80211] wonder_sta_add().` to the kernel log.
+   `WMI_PEER_TYPE_NAN_DATA` peer: the type OPAirDrop uses. Limit: 7 peers. On this phone the
+   request comes from the vendor command, not from `sta_add` (point 6).
 2. **UPDATE breaks the clean-up.** `set_station_info(UPDATE)` reaches the same function, gets
    `E_EXISTS`, and `lim_passthru_add_sta_rsp()` then deletes the hash entry while the peer stays. A later DEL
-   finds nothing ("not found") and the peer leaks into the vdev delete.
+   finds nothing ("not found") and the peer leaks into the vdev delete. It happens only when NEW came without HT/VHT/HE
+   capabilities (otherwise UPDATE is skipped); on this phone unknown, `station_query` shows the capability mask.
 3. **Likely cause of the hard reset with the filter on (hypothesis).** The PAS vdev has RAW decap.
    `dp_rx_process_li()` -> `dp_rx_deliver_to_stack()` calls `vdev->osif_rsim_rx_decap()` for RAW vdevs, and that
    pointer is NULL here (`ucfg_dp_passthrough_register_txrx_ops()` sets only `rx.rx`). The first data frame matched to a
@@ -44,7 +45,8 @@ retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % an
    (object-manager type `WLAN_PEER_NDP`). The other `wma_create_peer()` callers serve the self peer, STA, AP and TDLS. wonder calls
    that op from mac80211 (`wonder_sta_add`, logged, never seen) and from the vendor command `SET_STATION_INFO` (0xA), which
    logs only with `pr_debug`. By elimination the vendor command creates it, sent by the only user of that command family, Mosey.
-   Direct proof, during a session: wonder's debugfs `station_query`. The earlier conclusion "mac80211 does not ask for a peer,
+   Not yet confirmed on the phone. Check, during a
+   session: wonder's debugfs `station_query` answers only for addresses that came through `set_station_info`. The earlier conclusion "mac80211 does not ask for a peer,
    so there is none" was wrong. No second creation from mon0 is needed.
 7. `dp_rx_err_handle_passthru_msdu_buf()` (REO error ring) delivers frames of a passthru peer too, so it needs the same
    switch.
