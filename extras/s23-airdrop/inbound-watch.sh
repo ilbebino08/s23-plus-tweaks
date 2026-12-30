@@ -48,7 +48,7 @@ BB=$S/nrx-blackbox.log; WP=/sys/module/wonder/parameters; bb=0
 bbflush() { fsync "$@" 2>/dev/null || sync; }
 bbline() {
   c=; for f in queued sent completed failed dropped retried; do c="$c $f=$(cat $SPD/passthru_rawtx_$f 2>/dev/null)"; done
-  echo "$(cut -d' ' -f1 /proc/uptime) deliver=$(cat $SPD/passthru_nrx_deliver) $(cat $SPD/passthru_nrx_stats) | filter: $(cat $SPD/passthru_rx_filter_state) | mosey0 rx=$(cat $NS/rx_bytes 2>/dev/null) tx=$(cat $NS/tx_bytes 2>/dev/null) | rawtx:$c | bridge n=$(cat $WP/rxbridge_count 2>/dev/null) dup=$(cat $WP/rxbridge_dup_count 2>/dev/null)" >> $BB
+  echo "$(cut -d' ' -f1 /proc/uptime) deliver=$(cat $SPD/passthru_nrx_deliver) $(cat $SPD/passthru_nrx_stats) | nrx: $(cat $SPD/passthru_nrx_filter_state 2>/dev/null) left=$(cat $SPD/passthru_nrx_filter 2>/dev/null) | filter: $(cat $SPD/passthru_rx_filter_state) | mosey0 rx=$(cat $NS/rx_bytes 2>/dev/null) tx=$(cat $NS/tx_bytes 2>/dev/null) | rawtx:$c | bridge n=$(cat $WP/rxbridge_count 2>/dev/null) dup=$(cat $WP/rxbridge_dup_count 2>/dev/null)" >> $BB
 }
 blackbox() {   # $1 = 1 while a session exists
   [ -r $SPD/passthru_nrx_stats ] || return
@@ -66,8 +66,19 @@ blackbox() {   # $1 = 1 while a session exists
 # a session that never ended belongs to a boot that died during it
 l=$(grep '^== ' $BB 2>/dev/null | tail -n 1)
 case "$l" in "== session start"*) case "$l" in *"$bid") ;; *) echo "== RESET during the session above (new boot $bid)" >> $BB; log "black box: the last boot died during a session, see nrx-blackbox.log" ;; esac ;; esac
+# After a kernel panic Samsung writes the dead boot's kernel log here (pstore is empty on this phone), sometimes
+# minutes after boot: look once a minute during the first 20, keep the 3 newest.
+CR=$S/crash
+crashlogs() {
+  for f in $(ls -t /data/log/dumpstate_lastkmsg_*_KP.log.gz 2>/dev/null | head -n 3); do
+    [ -f $CR/${f##*/} ] && continue
+    mkdir -p $CR && cp $f $CR/.t && mv -f $CR/.t $CR/${f##*/} && log "kernel panic log saved: $CR/${f##*/}"
+  done
+  ls -t $CR/*_KP.log.gz 2>/dev/null | tail -n +4 | while read -r f; do rm -f "$f"; done
+}
 mon_f=; mon_age=0
 while true; do
+  [ $i -le 1200 ] && [ $((i % 60)) = 0 ] && crashlogs
   # Play Store silently updates Mosey into /data/app; that build (seen: 1.0.980159239) stalls every AWDL
   # upload. The module's copy in /system_ext is the known-good one, so drop the update as soon as it lands.
   if ls -d /data/app/*/com.google.android.mosey-* >/dev/null 2>&1; then

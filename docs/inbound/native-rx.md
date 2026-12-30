@@ -29,17 +29,22 @@ retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % an
    `E_EXISTS`, and `lim_passthru_add_sta_rsp()` then deletes the hash entry while the peer stays. A later DEL
    finds nothing ("not found") and the peer leaks into the vdev delete. It happens only when NEW came without HT/VHT/HE
    capabilities (otherwise UPDATE is skipped); on this phone unknown, `station_query` shows the capability mask.
-3. **Likely cause of the hard reset with the filter on (hypothesis).** The PAS vdev has RAW decap.
-   `dp_rx_process_li()` -> `dp_rx_deliver_to_stack()` calls `vdev->osif_rsim_rx_decap()` for RAW vdevs, and that
-   pointer is NULL here (`ucfg_dp_passthrough_register_txrx_ops()` sets only `rx.rx`). The first data frame matched to a
-   peer would panic the kernel. The BE path has a passthru branch; the LI path (this chip) has none. It also fits
-   the 2026-11-24 test: no peer, filter on, no crash, but frames lost in the firmware.
+3. **Cause of the reset of 2026-12-21** (Samsung's kernel log of that boot, `dumpstate_lastkmsg_*_KP.log.gz`): a use-after-free in the
+   **no-peer** path, not the NULL `osif_rsim_rx_decap` call suspected before. The filter was accepted at 64659.93; only the self peer
+   was mapped; frames without a peer came at 64661.53 and 64662.15; panic at 64662.22 in
+   `dp_rx_wbm_err_process` -> `dp_rx_null_q_desc_handle_li` -> `dp_rx_process_invalid_peer` -> `kfree_skb`.
+   Its passthru branch hands the frame to wonder and returns without clearing `pdev->invalid_peer_head_msdu`; the caller clears it only
+   if `mpdu_done`, and this build's wrapper passes the list on even when it is not. The next frame is chained to
+   a buffer already given away. Step 0 did not protect this path (it only counted) and delivered even with `deliver=0`.
+   `tools/inbound/nopeer-hosttest.py` runs the driver's own code under AddressSanitizer: the step 0 sources fail with
+   heap-use-after-free, the step (b) ones pass.
+   The NULL call is real in the code (LI path, frames **with** a peer) and step 0 closed it, but it caused no known crash.
 4. RAW decap is set in the host only. Nothing sends `wmi_vdev_param_rx_decap_type` to the firmware; OPAirDrop
    sends it before creating the peer.
 5. `dp_rx_deliver_raw_passthru()` (radiotap + `osif_rx` -> wonder) exists and is used by the null-queue path. On
    a radiotap error it returns without freeing the buffer; the new caller must free it.
 
-6. **The iPhone's peer already exists** (phone, step 0: `peer map id=20/22 mac=f6:f1:3b:5a:22:8c vdev=1` in both sessions).
+6. **The iPhone's peer already exists** (phone, step 0: `peer map id=20/22 mac=<iPhone's AWDL address> vdev=1` in both sessions).
    On an NDI-type vdev the driver has one path that creates a peer for a foreign address:
    `wlan_hdd_wondertap_set_station_info(NEW)` -> LIM -> `wma_add_sta_ndi_mode()`, so its type is `WMI_PEER_TYPE_NAN_DATA`
    (object-manager type `WLAN_PEER_NDP`). The other `wma_create_peer()` callers serve the self peer, STA, AP and TDLS. wonder calls
@@ -57,8 +62,10 @@ retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % an
    header wonder needs.
 9. The peer stays in state CONN: neither the host nor the firmware authorizes it (`WMI_PEER_AUTHORIZE`). OPAirDrop records both
    after the peer map. The firmware may drop data from an unauthorized peer.
-10. The 2026-11-24 conclusion "the firmware drops frames because there is no peer" is open again: the peer may have existed
-    then too. Points 8 and 9 are the other candidates.
+10. **With the filter on, frames without a peer do reach the host**, through the WBM error ring (null REO queue): at least two on
+    2026-12-21. So "the firmware drops frames because there is no peer" (2026-11-24) is wrong as a general statement. Why most
+    frames were missing then is open; points 8 and 9 are candidates. A foreign peer does not make the no-peer path
+    unreachable: the peer can go while the filter is on, and another device can send to our address.
 
 ## Phase 2 design
 
@@ -91,36 +98,55 @@ Phone test (2026-12-30): **passed**. No reset, two complete sessions in the blac
 `failed=0 dropped=0`. Receive 1.85 MB in about 213 s (86 % retries, 0 ACK, 0 Block Ack), send 2748 KB at 300 KB/s.
 
 **Step (a): peer only.** Done by Mosey and Samsung's code (point 6), and shown by step 0: created and removed in both sessions.
-What is left goes into the step (b) build: log every station command (action, address, capability mask) and peer type;
-report success for UPDATE on an NDI vdev (point 2).
+The step (b) build logs every station command wonder sends (`S23NRX: station action= mac= caps=`). The UPDATE defect (point 2) is
+left as it is until that log shows an UPDATE on this phone.
 
-**Step (b): filter with a peer (proposal, not written yet).** Three switches, all default 0:
-* `passthru_nrx_decap=1`: at the next session start, send `WMI_VDEV_PARAM_RX_DECAP_TYPE` = RAW for the wondertap vdev after
-  the vdev create and before any peer is created.
-* `passthru_nrx_filter=N` (seconds, at most 10): arm the RX MAC filter now, for N seconds. A timer **in the driver** clears it, so it ends
-  even if the shell that started it dies. Refused without a mapped foreign peer. Also cleared before the last
-  peer is deleted, on a channel change and at stop. The old `passthru_rx_filter` stays 0.
-* `passthru_nrx_auth=1`: authorize the peer in the firmware after the map. Not used in the first run.
+**Step (b): filter with a peer.** `src/qcacld-patch/pas_ndi_nrx_b.py`.
 
-New counters: retry bit and duplicate sequence numbers among received RAW frames, filter arm/reply/clear, station commands. Each action is
-logged before it is done. After a reset the watcher also saves `/sys/fs/pstore` (console of the dead boot).
+Fixes, always active (memory safety):
+* no-peer path: the pending list is detached first (`first_nbuf` reset too), then every buffer of it is handled, whether or not
+  the MPDU is complete. `passthru_nrx_deliver` is obeyed. The vdev is referenced while in use (it was used after its lock was released).
+* `dp_rx_deliver_to_stack_no_peer` (peer gone while the frame was queued) and the defragmenter (not written for RAW): frames of this
+  vdev are freed, counter `drop`.
+* delivery (`deliver=1`, step c) refuses frames the hardware did not leave RAW.
 
-Test, one boot, `passthru_nrx_deliver=0`:
-1. a receive with `decap=1` and no filter: must work as today;
-2. a second receive; when it is moving, `echo 5 > passthru_nrx_filter`. The ACKed frames are thrown away, so the transfer pauses for
-   the 5 s and TCP must recover.
+Switches, all 0 by default:
+* `passthru_nrx_filter`: write N (1-300) = filter on for N seconds; 0 = off now; read = seconds left. Refused without a session, without
+  a mapped foreign peer, or with the old `passthru_rx_filter` on. It goes off by itself on timeout, when the last foreign
+  peer is unmapped, on a channel change, stop, rejection and unload. Everything is sent from process context
+  (parameter write or **delayed work**; the receive softirq only queues that work). A failed "off" is retried 5 times.
+* `passthru_nrx_decap`: RAW decap to the firmware at the next vdev create, before the self peer.
+* `passthru_nrx_auth`: authorize the foreign peers, host and firmware, when the filter is switched on.
+
+Read-only: `passthru_nrx_filter_state`; new counters `drop data retry dup` in `passthru_nrx_stats`. Each logged frame has `fmt=`, what the
+hardware did: 0 RAW, 1 native Wi-Fi, 2 Ethernet II. After a panic the watcher copies `/data/log/dumpstate_lastkmsg_*_KP.log.gz` to
+`/data/adb/s23_airdrop/crash` (pstore is empty on this phone).
+
+Build check: build-id `77a54bc100328b0569c0e846c24577d664badb87`; 506 imports, 0 CRC mismatches (new: `mod_delayed_work_on`), same exports;
+15 new functions against step 0; clang-16 strict function-pointer check clean on the 7 changed files. Host tests on the driver's
+own sources: `nopeer-hosttest.py` 12/12, `nrxfilter-hosttest.py` 21/21. They cover the list handling and the filter's logic, not
+real concurrency nor the firmware. Phone test: **pending**.
+
+Test, `deliver=0` all the time. During a window the frames are thrown away, so the transfer pauses.
+1. All switches 0: one receive and one send as today.
+2. `passthru_nrx_decap=1`, one receive without the filter: as in 1.
+3. `tools/inbound/nrx-test.sh window 5` during a receive. Then 15, then 45, each in a new receive and only after a clean one before.
+
+**Five seconds without a reset prove little**: on 2026-12-21 the panic came 2.3 s after the filter, but only because two frames without a peer had come.
+What counts is `nopeer` above 0 with the phone still up, and the total time with the filter on. No window of 60 s or more: Quick Share
+cancels after 60 s without data.
 
 | Result | Meaning | Next |
 |---|---|---|
-| `last_reply=1`, `main` grows, `last=` starts with `88` | filter, peer and RAW decap work | step (c) |
-| `main` grows, `last=` starts with an address | decap not applied | move the parameter |
-| `last_reply=1`, all paths 0 | firmware keeps the frames | same test with `auth=1` |
-| `last_reply=0` | filter rejected | stop and look for the reason |
-| reset | hypothesis 3 was wrong or incomplete | black box + pstore |
+| reply 1, `main` or `nullq` grows, `fmt=0` | filter, peer and RAW decap work | longer windows, then step (c) |
+| frames with `fmt=2` | RAW not applied by the firmware | move the parameter (after vdev start) |
+| reply 1, only `nopeer` grows | the frames are not matched to the peer | look at `peer=` and the sender's address in the log |
+| reply 1, all paths 0 | the firmware keeps the frames | same with `passthru_nrx_auth=1` |
+| `last_off=rejected` | filter refused | stop |
+| reset, Wi-Fi restart, kernel warning | | stop; crash folder, black box, wifi-kmsg.log |
 
 Measuring ACKs: mon0 may not show ACKs our own chip sends, and with the filter on most frames to our address left mon0
-(2026-11-24). So "ACKs > 0 in the capture" can't fail the test alone; the retry share the driver counts during the window (86 % before) is the main
-evidence, a capture from another device the best one.
+(2026-11-24). So "ACKs > 0 in the capture" can't fail the test alone; `retry`/`data` of the window (86 % retries before) is the main evidence.
 
 **Step (c): delivery.** `passthru_nrx_deliver=1`. mon0 stays for management frames and discovery. wonder drops duplicates
 between the two paths (same sequence cache as the MAC-retry filter). Check A-MSDU and fragmented buffers. Pass: a
