@@ -42,6 +42,30 @@ monfreq() {
     *) echo $MON_FREQ ;;
   esac
 }
+# Black box of the native-RX tests: during a session the driver's counters go to nrx-blackbox.log every tick and
+# are forced to flash, together with the kernel-line recorder, so they survive a hard reset (at most ~1 s is lost).
+BB=$S/nrx-blackbox.log; WP=/sys/module/wonder/parameters; bb=0
+bbflush() { fsync "$@" 2>/dev/null || sync; }
+bbline() {
+  c=; for f in queued sent completed failed dropped retried; do c="$c $f=$(cat $SPD/passthru_rawtx_$f 2>/dev/null)"; done
+  echo "$(cut -d' ' -f1 /proc/uptime) deliver=$(cat $SPD/passthru_nrx_deliver) $(cat $SPD/passthru_nrx_stats) | filter: $(cat $SPD/passthru_rx_filter_state) | mosey0 rx=$(cat $NS/rx_bytes 2>/dev/null) tx=$(cat $NS/tx_bytes 2>/dev/null) | rawtx:$c | bridge n=$(cat $WP/rxbridge_count 2>/dev/null) dup=$(cat $WP/rxbridge_dup_count 2>/dev/null)" >> $BB
+}
+blackbox() {   # $1 = 1 while a session exists
+  [ -r $SPD/passthru_nrx_stats ] || return
+  if [ $1 = 1 ]; then
+    if [ $bb = 0 ]; then
+      bb=1
+      [ "$(cat $BB 2>/dev/null | wc -c)" -gt 1048576 ] && mv -f $BB $BB.1
+      echo "== session start $(date '+%d/%m %H:%M:%S') boot $bid" >> $BB
+    fi
+    bbline; bbflush $BB $S/wifi-kmsg.log
+  elif [ $bb = 1 ]; then
+    bb=0; bbline; echo "== session end $(date '+%d/%m %H:%M:%S')" >> $BB; bbflush $BB
+  fi
+}
+# a session that never ended belongs to a boot that died during it
+l=$(grep '^== ' $BB 2>/dev/null | tail -n 1)
+case "$l" in "== session start"*) case "$l" in *"$bid") ;; *) echo "== RESET during the session above (new boot $bid)" >> $BB; log "black box: the last boot died during a session, see nrx-blackbox.log" ;; esac ;; esac
 mon_f=; mon_age=0
 while true; do
   # Play Store silently updates Mosey into /data/app; that build (seen: 1.0.980159239) stalls every AWDL
@@ -53,6 +77,7 @@ while true; do
   fi
   has_wt=0; ip link show wondertap0 >/dev/null 2>&1 && has_wt=1
   has_mon=0; ip link show mon0 >/dev/null 2>&1 && has_mon=1
+  blackbox $has_wt
   # transfer recorder (TRANSFER_LOG=1, toggled in the WebUI): one file per session in $S/translogs,
   # translog.sh stops by itself when the session ends or the option is turned off
   if [ $has_wt = 1 ] && grep -q '^TRANSFER_LOG=1' $S/config 2>/dev/null; then

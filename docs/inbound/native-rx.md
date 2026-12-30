@@ -16,7 +16,8 @@ Built with `build/cloud/setup.sh` + `build/cloud/build.sh` (see `build/README.md
 | build-id shipped | `3a53b149bd3c5c76a0f661d183b1d439bb6dcb30` | `94b0769553faeb8d4cfa4ca120a4809cdac89898` |
 | build-id rebuilt | `52e411bc2a93980796ebec2934696511602f4d6e` | the same |
 
-Phone test of the rebuilt pair: **pending**.
+Phone test (2026-12-30): **passed**. `running: qca6490 52e411bc...`, sending 2272 KB at 298 KB/s. Receive as before: 86 %
+retries, 0 ACK, 0 Block Ack, iPhone at VHT MCS0; the transfer stalled at 62 % and Quick Share cancelled it after 60 s.
 
 ## What the code says (read in the patched S24 tree; not tested on the phone)
 
@@ -37,6 +38,11 @@ Phone test of the rebuilt pair: **pending**.
 5. `dp_rx_deliver_raw_passthru()` (radiotap + `osif_rx` -> wonder) exists and is used by the null-queue path. On
    a radiotap error it returns without freeing the buffer; the new caller must free it.
 
+6. (Phone, 2026-12-30) `wonder_sta_add` never appears in the kernel log, so mac80211 does not ask for a peer: step (a)
+   must learn the iPhone's address from unicast data frames on mon0.
+7. `dp_rx_err_handle_passthru_msdu_buf()` (REO error ring) delivers frames of a passthru peer too, so it needs the same
+   switch.
+
 ## Phase 2 design
 
 All switches are module parameters, default **0**, changed at runtime. With all of them 0 the driver must behave
@@ -51,8 +57,22 @@ like the shipped one.
   `passthru_nrx_deliver=0` count and free; with 1 hand to `dp_rx_deliver_raw_passthru()`. The NULL call becomes
   unreachable for this vdev in either case. This is the one change that is not behind a switch: the alternative is the panic.
 
+Implemented in `src/qcacld-patch/pas_ndi_nrx.py` (driver), `inbound-watch.sh` (`nrx-blackbox.log`, `fsync` every second
+during a session) and `inbound-apply.sh` (compaction and a second try before `insmod wonder.ko`). Counters in
+`passthru_nrx_stats`: `map`/`unmap` peer events of the wondertap vdev (its own address counts as one), frames per path (`main`,
+`nullq`, `raw`, `reo`, `stack`, `nopeer`), `sg`, `dropped`, `delivered`, `err`, and the last frame's first 24 bytes. The
+peer create and filter counters come with steps (a) and (b); the filter already has `passthru_rx_filter_state`.
+
+Build check against the shipped driver: 8 functions changed (all in the DP receive and peer-map code), 5 new, same imports, exports and
+CRCs, two new parameters; clang-16 strict function-pointer check clean on the 4 changed files. Build-id
+`33ad351b4fc05d7410b5ce624ee8b65320c6a30d`. Phone test: **pending**. Pass: Wi-Fi and AirDrop as before, `map` and `unmap` grow by
+at least 1 per session, `nrx-blackbox.log` has one line per second.
+
+Also to watch (phone, 2026-12-30): during the stall mosey0 sent nothing for 40 s while a few KB came in. The black box records
+the raw TX counters to tell a stuck send queue from a sender that got nothing to answer.
+
 **Step (a): peer only.** `passthru_nrx_peer=1`. Set RAW decap in the firmware, then create the peer from
-`sta_add`, or, if mac80211 never calls it, from the source address of a unicast data frame seen on mon0. Ignore UPDATE on
+the source address of a unicast data frame seen on mon0 (mac80211 never calls `sta_add`). Ignore UPDATE on
 an NDI vdev (report success). Wait for the peer map. Filter off. Pass: add/map/delete counters equal over several
 sessions, Wi-Fi stays up, AirDrop works as before.
 

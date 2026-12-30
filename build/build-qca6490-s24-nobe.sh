@@ -10,6 +10,7 @@
 #        MONKEEPSTA=1 (default) mon_keep_sta.py: adding an OTHER_BSS monitor no longer disconnects the STA (param mon_keep_sta)
 #        AMSDUTX=1 (default) pas_ndi_amsdu_tx.py: A-MSDU aggregation of unicast AWDL data in the raw TX worker (needs RAWTX=1 RAWTX2=1)
 #        RAWTX3=1 (default, needs AMSDUTX=1) pas_ndi_rawtx3.py: retry on full mgmt desc pool, priority list for action frames, shallow data queue
+#        NRX=1    (default) pas_ndi_nrx.py: native RX step 0: counters + safe receive paths for frames with a peer
 #        VALLOC=1 (default) CONFIG_ENABLE_VALLOC_REPLACE_MALLOC=y (Qualcomm's switch: vdev/soc/hal/... contexts from vmalloc,
 #                 no 64 KB contiguous block needed to start the hotspot) + valloc_stats.py (station-stats buffer).
 #                 vmalloc memory must never reach minidump/SSR dump (virt_to_phys): both are compiled out here; keep
@@ -21,7 +22,7 @@ SRC=/work/s24/vendor/qcom/opensource/wlan
 K=/work/s23/kernel_platform/msm-kernel; O=/work/out23v
 B=${B:-/work/b24n}; SEED=${SEED:-/work/b24k}
 LOG=${LOG:-bq24-nobe.log}; KO=${KO:-/out/qca6490-wt-nobe.ko}
-FWTYPE=${FWTYPE:-7}; NOBE=${NOBE:-1}; NOPANIC=${NOPANIC:-1}; NDILC=${NDILC:-1}; RAWTX=${RAWTX:-1}; RAWTX2=${RAWTX2:-1}; RXF=${RXF:-1}; RXPROBE=${RXPROBE:-1}; MONKEEPSTA=${MONKEEPSTA:-1}; AMSDUTX=${AMSDUTX:-1}; RAWTX3=${RAWTX3:-1}; VALLOC=${VALLOC:-1}; JOBS=${JOBS:-$(nproc)}
+FWTYPE=${FWTYPE:-7}; NOBE=${NOBE:-1}; NOPANIC=${NOPANIC:-1}; NDILC=${NDILC:-1}; RAWTX=${RAWTX:-1}; RAWTX2=${RAWTX2:-1}; RXF=${RXF:-1}; RXPROBE=${RXPROBE:-1}; MONKEEPSTA=${MONKEEPSTA:-1}; AMSDUTX=${AMSDUTX:-1}; RAWTX3=${RAWTX3:-1}; VALLOC=${VALLOC:-1}; NRX=${NRX:-1}; JOBS=${JOBS:-$(nproc)}
 SYMV=/work/symvers/s911
 mkdir -p /out
 # seed from an earlier tree when there is one, else straight from the unpacked S24 source
@@ -43,6 +44,7 @@ if [ "$NOBE" = 1 ]; then MLO_CFG=""; python3 /main/src/qcacld-patch/wt_no11be.py
 [ "$MONKEEPSTA" = 1 ] && { python3 /main/src/qcacld-patch/mon_keep_sta.py $Q || exit 3; }
 [ "$AMSDUTX" = 1 ] && { python3 /main/src/qcacld-patch/pas_ndi_amsdu_tx.py $Q || exit 3; }
 [ "$AMSDUTX" = 1 ] && [ "$RAWTX3" = 1 ] && { python3 /main/src/qcacld-patch/pas_ndi_rawtx3.py $Q || exit 3; }
+[ "$NRX" = 1 ] && { python3 /main/src/qcacld-patch/pas_ndi_nrx.py $Q || exit 3; }
 PANIC_CFG=""
 VALLOC_CFG=""
 [ "$VALLOC" = 1 ] && { python3 /main/src/qcacld-patch/valloc_stats.py $Q || exit 3; VALLOC_CFG="CONFIG_ENABLE_VALLOC_REPLACE_MALLOC=y"; }

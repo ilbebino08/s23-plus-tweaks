@@ -30,7 +30,7 @@ if [ "$1" = record ]; then
   # ~60 s on this phone (display driver spam), so a firmware crash's lines are otherwise gone in a minute.
   # Toybox dmesg/grep: KernelSU's busybox has neither dmesg -w nor grep --line-buffered.
   F=$S/wifi-kmsg.log; [ -f $F ] && mv -f $F $F.1
-  P='cnss|qca6490|hdd|wlan|mhi|wonder|wifikick|page allocation|order:[4-9]|recover'
+  P='s23nrx|s23rxf|cnss|qca6490|hdd|wlan|mhi|wonder|wifikick|page allocation|order:[4-9]|recover'
   while true; do   # one long-lived pipeline; restarts (and replays the ring) only if dmesg dies
     dmesg -w 2>/dev/null | grep --line-buffered -v msm_drm | grep --line-buffered -iE "$P" |
       awk -v f=$F 'BEGIN { n = 0 } { print >> f; fflush(f); n += length($0) + 1

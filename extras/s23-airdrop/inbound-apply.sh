@@ -45,7 +45,17 @@ else
   n=60; while [ $n -gt 0 ] && ! cmd wifi status 2>/dev/null | grep -q "Wifi is connected"; do n=$((n-1)); sleep 1; done
   [ $n -gt 0 ] && log "Wi-Fi connected" || log "Wi-Fi not connected after 60 s (continuing)"
 fi
-[ -d /sys/module/wonder ] || insmod $MODDIR/ko/wonder.ko || fail "insmod wonder failed"
+# wonder needs a 128 KB contiguous block (order 5, wonder_features_init). Right after boot memory can be too
+# fragmented for it (-12, seen 2026-12-30): compact first; if it still fails, drop the clean caches and try again.
+load_wonder() {
+  [ -d /sys/module/wonder ] && return 0
+  echo 1 > /proc/sys/vm/compact_memory 2>/dev/null
+  insmod $MODDIR/ko/wonder.ko 2>/dev/null && return 0
+  log "insmod wonder failed ($(dmesg | grep -iE 'wonder|page allocation' | tail -n 1)); freeing memory and trying again"
+  sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null; echo 1 > /proc/sys/vm/compact_memory 2>/dev/null; sleep 2
+  insmod $MODDIR/ko/wonder.ko
+}
+load_wonder || fail "insmod wonder failed twice"
 rm -f $S/inbound.attempt; touch $S/inbound.ok
 log "ok: patched driver and wonder loaded"
 # Send speed chosen in the WebUI (TX_RATE, AMSDU_MAX in config). Runtime driver parameters only, reset at

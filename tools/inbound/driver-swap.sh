@@ -1,8 +1,9 @@
 # Phone side: put a test build of the inbound driver into the installed s23_airdrop module, or take it out.
-#   sh driver-swap.sh install <dir>   <dir> holds SHA256SUMS and qca6490-inbound.ko and/or wonder.ko
+#   sh driver-swap.sh install <dir>   <dir> holds SHA256SUMS, qca6490-inbound.ko and/or wonder.ko, and optionally
+#                                     the module's scripts in scripts/ (with BASE: the hashes they replace)
 #   sh driver-swap.sh status          which build is in place, and whether this boot loaded it
 #   sh driver-swap.sh undo            put the module's own files back
-# Run as root. Writes only inside /data/adb/modules/s23_airdrop (ko/*.ko, payload.sha256) and a backup folder in
+# Run as root. Writes only inside /data/adb/modules/s23_airdrop (ko/*.ko, *.sh, payload.sha256) and a backup folder in
 # /data/adb/s23_airdrop. No partition is written, nothing is loaded or unloaded: the new files are used at
 # the next FULL reboot + DFRoot (the running driver can't be unloaded).
 export PATH=/system/bin:/system/xbin:/vendor/bin:$PATH
@@ -20,13 +21,27 @@ install)
     rm -rf $B.tmp; mkdir -p $B.tmp &&
       cp "$M/ko/qca6490-inbound.ko" "$M/ko/wonder.ko" "$M/payload.sha256" $B.tmp/ && sync && mv $B.tmp $B || die "backup failed; nothing changed"
   fi
+  # scripts: replace only versions this build was made from, so an edit made on the phone isn't lost
+  for p in "$D"/scripts/*.sh; do
+    [ -f "$p" ] || continue; f=${p##*/}; h=$(sum "$M/$f")
+    [ "$h" = "$(sum "$p")" ] || grep -q "^$h  $f\$" "$D/scripts/BASE" || [ "$FORCE" = 1 ] ||
+      die "$f on the phone is not the version this build expects; nothing changed. FORCE=1 replaces it anyway (undo brings it back)"
+  done
+  for p in "$D"/scripts/*.sh; do
+    [ -f "$p" ] || continue; f=${p##*/}
+    [ -f $B/scripts/$f ] || { mkdir -p $B/scripts && cp "$M/$f" $B/scripts/$f.tmp && mv $B/scripts/$f.tmp $B/scripts/$f; } || die "backup of $f failed; nothing changed"
+  done
   n=0
   for f in qca6490-inbound.ko wonder.ko; do
     grep -q " $f\$" "$D/SHA256SUMS" || continue
     cp "$D/$f" "$M/ko/$f.new" && chmod 644 "$M/ko/$f.new" && mv -f "$M/ko/$f.new" "$M/ko/$f" || die "copy of $f failed; run undo"
     sed -i "s|^[0-9a-f]*  ko/$f\$|$(sum "$M/ko/$f")  ko/$f|" "$M/payload.sha256"; n=$((n + 1))
   done
-  [ $n -gt 0 ] || die "no driver file listed in SHA256SUMS"
+  for p in "$D"/scripts/*.sh; do
+    [ -f "$p" ] || continue; f=${p##*/}
+    cp "$p" "$M/$f.new" && chmod 755 "$M/$f.new" && mv -f "$M/$f.new" "$M/$f" || die "copy of $f failed; run undo"; n=$((n + 1))
+  done
+  [ $n -gt 0 ] || die "nothing to install listed in SHA256SUMS"
   sync
   (cd "$M" && sha256sum -c payload.sha256) || die "check failed; run undo"
   echo "OK: $n file(s) in place. Now a FULL reboot, then DFRoot."
@@ -35,6 +50,10 @@ undo)
   [ -f $B/payload.sha256 ] || die "no backup: nothing to undo"
   for f in qca6490-inbound.ko wonder.ko; do
     cp $B/$f "$M/ko/$f.new" && chmod 644 "$M/ko/$f.new" && mv -f "$M/ko/$f.new" "$M/ko/$f" || die "restore of $f failed"
+  done
+  for p in $B/scripts/*.sh; do
+    [ -f $p ] || continue; f=${p##*/}
+    cp $p "$M/$f.new" && chmod 755 "$M/$f.new" && mv -f "$M/$f.new" "$M/$f" || die "restore of $f failed"
   done
   cp $B/payload.sha256 "$M/payload.sha256"; sync
   (cd "$M" && sha256sum -c payload.sha256) || die "check failed; reinstall the module zip"
@@ -52,6 +71,9 @@ status)
   done
   [ -f /sys/module/qca6490/parameters/passthru_rx_filter ] && echo "driver:  patched, passthru_rx_filter=$(cat /sys/module/qca6490/parameters/passthru_rx_filter)" ||
     echo "driver:  stock or not loaded"
+  [ -f /sys/module/qca6490/parameters/passthru_nrx_stats ] &&
+    echo "native rx: deliver=$(cat /sys/module/qca6490/parameters/passthru_nrx_deliver) $(cat /sys/module/qca6490/parameters/passthru_nrx_stats)"
+  [ -f $S/nrx-blackbox.log ] && { echo "black box:"; tail -n 4 $S/nrx-blackbox.log; }
   grep '^INBOUND=' $S/config 2>/dev/null
   echo "wifi:    $(cmd wifi status 2>/dev/null | head -n 1)"
   echo "last log lines:"; tail -n 6 $S/inbound.log 2>/dev/null
