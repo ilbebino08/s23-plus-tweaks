@@ -7,7 +7,7 @@
 #   KBUILD_EXTRA_SYMBOLS = the phone's CRCs (extra.symvers) + the *qca6490-wondertap* Module.symvers,
 #                          which is where qca_s23_wonder_priv + its CRC are exported from.
 #
-# Knobs: SRC, W, LOG, KO, QSYM (qcacld Module.symvers to link against).
+# Knobs: SRC, W, LOG, KO, QSYM (qcacld Module.symvers to link against), JOBS.
 set -u
 export PATH=/clang/bin:$PATH
 SRC=${SRC:-/work/s24/vendor/qcom/opensource/wlan/wonder}
@@ -32,7 +32,7 @@ echo "nproc=$(nproc) W=$W"
 echo "KBUILD_EXTRA_SYMBOLS=[$EXTRA]"
 grep -c qca_s23_wonder_priv "$QSYM" 2>/dev/null && echo "(qca_s23_wonder_priv found in $QSYM)"
 
-make -C $K O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 HOSTCC=gcc HOSTCXX=g++ M=$W -j$(nproc) modules \
+make -C $K O=$O ARCH=arm64 LLVM=1 LLVM_IAS=1 HOSTCC=gcc HOSTCXX=g++ M=$W -j${JOBS:-$(nproc)} modules \
   CONFIG_DEBUG_FS=y CONFIG_WONDER_RX_FILTER_SUPPORT=y \
   KCFLAGS="-D__ANDROID_COMMON_KERNEL__ -Wno-error=declaration-after-statement -I$W/include" \
   KBUILD_EXTRA_SYMBOLS="$EXTRA" > /out/$LOG 2>&1

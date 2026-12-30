@@ -24,11 +24,13 @@ LOG=${LOG:-bq24-nobe.log}; KO=${KO:-/out/qca6490-wt-nobe.ko}
 FWTYPE=${FWTYPE:-7}; NOBE=${NOBE:-1}; NOPANIC=${NOPANIC:-1}; NDILC=${NDILC:-1}; RAWTX=${RAWTX:-1}; RAWTX2=${RAWTX2:-1}; RXF=${RXF:-1}; RXPROBE=${RXPROBE:-1}; MONKEEPSTA=${MONKEEPSTA:-1}; AMSDUTX=${AMSDUTX:-1}; RAWTX3=${RAWTX3:-1}; VALLOC=${VALLOC:-1}; JOBS=${JOBS:-$(nproc)}
 SYMV=/work/symvers/s911
 mkdir -p /out
-[ -d $B/qcacld-3.0 ] || { echo "seeding $B from $SEED"; cp -a $SEED $B; }
+# seed from an earlier tree when there is one, else straight from the unpacked S24 source
+[ -d $B/qcacld-3.0 ] || { [ -d $SEED/qcacld-3.0 ] || SEED=$SRC; echo "seeding $B from $SEED"; mkdir -p $B
+  cp -a $SEED/qcacld-3.0 $SEED/qca-wifi-host-cmn $SEED/fw-api $B/ || exit 3; }
 Q=$B/qcacld-3.0
-bash /repo/src/qcacld-patch/apply.sh $B >/dev/null 2>&1  
-python3 /repo/src/pas-ndi-patch/s24_fwtype.py $B
-python3 /main/src/qcacld-patch/wondertap_nosta.py $Q
+bash /repo/src/qcacld-patch/apply.sh $B || { echo "apply.sh failed"; exit 3; }
+python3 /repo/src/pas-ndi-patch/s24_fwtype.py $B || exit 3
+python3 /main/src/qcacld-patch/wondertap_nosta.py $Q || exit 3
 sed -i "s/^static int g_passthru_fwtype = [0-9]*;/static int g_passthru_fwtype = $FWTYPE;/" $Q/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
 grep -n "^static int g_passthru_fwtype" $Q/components/mlme/core/src/wlan_mlme_vdev_mgr_interface.c
 MLO_CFG="CONFIG_WLAN_FEATURE_11BE=y CONFIG_WLAN_FEATURE_11BE_MLO=y CONFIG_WLAN_UMAC_MLO_MAX_DEV=3"

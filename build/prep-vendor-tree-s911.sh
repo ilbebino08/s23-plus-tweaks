@@ -16,9 +16,10 @@ KCONFIG_CONFIG=$O/.config scripts/kconfig/merge_config.sh -m -r -O $O arch/arm64
 $MK olddefconfig >/dev/null
 scripts/config --file $O/.config --disable TRIM_UNUSED_KSYMS --set-str UNUSED_KSYMS_WHITELIST ""
 $MK olddefconfig >/dev/null
-$MK -j$(nproc) modules_prepare >/dev/null 2>&1
+$MK -j${JOBS:-$(nproc)} modules_prepare >/dev/null 2>&1
 # The phone runs 5.15.197-android13-8-34343818-abS911U1UEU8GZIF. UTS_RELEASE only has to carry the
 # release name + the vermagic tail for MODVERSIONS to accept the module.
-echo '#define UTS_RELEASE "5.15.197-android13-8-34343818-abS911U1UEU8GZIF"' > $O/include/generated/utsrelease.h
+UTS=${UTS:-5.15.197-android13-8-34343818-abS911U1UEU8GZIF}
+echo "#define UTS_RELEASE \"$UTS\"" > $O/include/generated/utsrelease.h
 grep -E 'CONFIG_(LOCALVERSION|MODVERSIONS|MODULE_SIG|CFI)' $O/.config | head
 echo "vendor tree ready in $O"

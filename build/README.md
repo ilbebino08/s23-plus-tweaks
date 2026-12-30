@@ -28,6 +28,21 @@ Relevant files:
 | `cc16wrap.sh` | CFI function-type checker across the cnss2 boundary; **a mismatch panics the phone** |
 | `s23.config` | the reference phone's kernel config, kept for diffing |
 
+## Inbound driver in a cloud session (one command)
+
+On a fresh x86_64 Ubuntu 24.04 VM (a Claude Code cloud session works), without Docker:
+
+```sh
+bash build/cloud/setup.sh     # inputs from the private repo's `sources` release, compiler, symbol CRCs, modules_prepare
+bash build/cloud/build.sh     # qca6490-inbound.ko + wonder.ko in /work/out, compared with the shipped pair
+```
+
+`setup.sh` needs `gh` with read access to the private repo (`SRCREPO=`) and access to
+`android.googlesource.com`. `build.sh` ends with `tools/kocompat.py` (imports against the phone's modules) and
+`tools/inbound/kocheck.py` (vermagic, `depends`, `parm=`, imports, exports and CRCs against the shipped file);
+exit 0 means the module interface is identical. To try a build on the phone: `tools/inbound/driver-swap.sh`
+(`install <dir>`, `status`, `undo`), then a full reboot and DFRoot.
+
 ## Recreating the inbound (qca6490 + wonder) build environment
 
 The Docker VM used for the AirDrop-inbound driver was deleted on 2026-11-25 to free disk space (46 GB).
